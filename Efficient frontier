@@ -4,7 +4,6 @@ import numpy as np
 from scipy.optimize import minimize
 import plotly.graph_objects as go
 
-# Tickers and date
 stocks = []
 
 while True:
@@ -19,146 +18,95 @@ while True:
 
 print("Your stocks:", stocks)
 
-years = 5
-risk_free_rate = 0.04
-n_portfolios = 10000
-
 end = dt.datetime.now()
-start = end - dt.timedelta(days=365 * years)
-close = yf.download(stocks,start=start,end=end,auto_adjust=True)['Close']
+start = end - dt.timedelta(days=365 * 5)
+data = yf.download(stocks, start=start, end=end, auto_adjust=True)['Close']
 
-# Daily returns and statistics
-returns = close.pct_change().dropna()
+returns = data.pct_change().dropna()
 
 mean_returns = returns.mean() * 252
 cov_matrix = returns.cov() * 252
 
-n_stocks = len(close.columns)
-
-# Portfolio functions
-def portfolio_returns(weights):
-    return weights @ mean_returns
-
-def portfolio_std(weights):
-    return np.sqrt(weights @ cov_matrix @ weights)
-
-def sharpe_ratio(weights):
-    return (portfolio_returns(weights) - risk_free_rate) / portfolio_std(weights)
+def port_return(w):
+    return w @ mean_returns
 
 
-# Monte Carlo simulation
+def port_std(w):
+    return np.sqrt(w @ cov_matrix @ w)
+
+
+def sharpe(w):
+    return (port_return(w) - 0.04) / port_std(w)
+
+n = len(data.columns)
+
 np.random.seed(42)
 
-results = np.zeros((3, n_portfolios))
-all_weights = np.zeros((n_portfolios, n_stocks))
+results = np.zeros((3, 10000))
+all_weights = np.zeros((10000, n))
 
-for i in range(n_portfolios):
-    weights = np.random.random(n_stocks)
-    weights /= weights.sum()
+for i in range(10000):
+    w = np.random.random(n)
+    w = w / w.sum()
 
-    all_weights[i] = weights
+    all_weights[i] = w
 
-    results[0, i] = portfolio_std(weights)
-    results[1, i] = portfolio_returns(weights)
-    results[2, i] = sharpe_ratio(weights)
+    results[0, i] = port_std(w)
+    results[1, i] = port_return(w)
+    results[2, i] = sharpe(w)
 
 
-# Portfolio optimization ()
-initial_weights = np.ones(n_stocks) / n_stocks
+start_w = np.ones(n) / n
 
-bounds = [(0, 1)] * n_stocks
-constraints = {
-    'type': 'eq',
-    'fun': lambda w: np.sum(w) - 1
-}
+bounds = [(0, 1)] * n
+cons = {'type': 'eq', 'fun': lambda w: np.sum(w) - 1}
 
-max_sharpe = minimize(
-    lambda w: -sharpe_ratio(w),
-    initial_weights,
-    method='SLSQP',
-    bounds=bounds,
-    constraints=constraints
-)
+max_sharpe = minimize(lambda w: -sharpe(w), start_w, method='SLSQP', bounds=bounds, constraints=cons)
+min_var = minimize(port_std, start_w, method='SLSQP', bounds=bounds, constraints=cons)
 
-min_variance = minimize(
-    portfolio_std,
-    initial_weights,
-    method='SLSQP',
-    bounds=bounds,
-    constraints=constraints
-)
-
-if not max_sharpe.success or not min_variance.success:
+if not max_sharpe.success or not min_var.success:
     raise RuntimeError("Portfolio optimization failed")
 
-optimal_weights = max_sharpe.x
-min_weights = min_variance.x
+best_w = max_sharpe.x
+min_w = min_var.x
 
 
-# Efficient frontier
-target_returns = np.linspace(
-    portfolio_returns(min_weights),
-    mean_returns.max(),
-    100
-)
+target_returns = np.linspace(port_return(min_w), mean_returns.max(), 100)
 
-frontier_volatility = []
-frontier_returns = []
+frontier_vol = []
+frontier_ret = []
 
-starting_weights = min_weights.copy()
+sw = min_w.copy()
 
 for target in target_returns:
-    target_constraint = [
-        constraints,
-        {
-            'type': 'eq',
-            'fun': lambda w, target=target:
-                portfolio_returns(w) - target
-        }
-    ]
+    cons2 = [cons, {'type': 'eq', 'fun': lambda w: port_return(w) - target}]
 
-    result = minimize(
-        portfolio_std,
-        starting_weights,
-        method='SLSQP',
-        bounds=bounds,
-        constraints=target_constraint,
-        options={'ftol': 1e-10, 'maxiter': 1000}
-    )
+    result = minimize(port_std, sw, method='SLSQP', bounds=bounds, constraints=cons2,
+                      options={'ftol': 1e-10, 'maxiter': 1000})
 
     if result.success:
-        frontier_volatility.append(result.fun)
-        frontier_returns.append(target)
-        starting_weights = result.x
+        frontier_vol.append(result.fun)
+        frontier_ret.append(target)
+        sw = result.x
 
 
-# Print optimal portfolio
-print(f"Maximum Sharpe Ratio: {sharpe_ratio(optimal_weights):.3f}")
-print(f"Expected Annual Return: {portfolio_returns(optimal_weights):.2%}")
-print(f"Annual Volatility: {portfolio_std(optimal_weights):.2%}")
+print(f"Maximum Sharpe Ratio: {sharpe(best_w):.3f}")
+print(f"Expected Annual Return: {port_return(best_w):.2%}")
+print(f"Annual Volatility: {port_std(best_w):.2%}")
 
-print("\nOptimal Weights:")
-for stock, weight in zip(close.columns, optimal_weights):
-    print(f"{stock}: {weight:.2%}")
+print("Optimal Weights:")
+for i in range(n):
+    print(f"{data.columns[i]}: {best_w[i]:.2%}")
 
-
-# visualization
 fig = go.Figure()
 
-# hover
 hover = '<b>Portfolio Allocation</b><br><br>'
 
-for i, stock in enumerate(close.columns, start=1):
-    hover += f'{stock}: %{{customdata[{i}]:.1%}}<br>'
+for i in range(n):
+    hover += data.columns[i] + ': %{customdata[' + str(i + 1) + ']:.1%}<br>'
 
-hover += (
-    '<br>Expected Return: %{y:.2%}<br>'
-    'Volatility: %{x:.2%}<br>'
-    'Sharpe Ratio: %{customdata[0]:.3f}'
-    '<extra></extra>'
-)
+hover += '<br>Expected Return: %{y:.2%}<br>Volatility: %{x:.2%}<br>Sharpe Ratio: %{customdata[0]:.3f}<extra></extra>'
 
-# MonteCarlo dots
 fig.add_trace(go.Scattergl(
     x=results[0],
     y=results[1],
@@ -175,56 +123,68 @@ fig.add_trace(go.Scattergl(
     hovertemplate=hover
 ))
 
-# Efficient frontier line
 fig.add_trace(go.Scatter(
-    x=frontier_volatility,
-    y=frontier_returns,
+    x=frontier_vol,
+    y=frontier_ret,
     mode='lines',
     name='Efficient Frontier',
     line=dict(color='red', width=4)
 ))
 
-# max SHARPE and MIN variance
-optimized = [
-    ('Maximum Sharpe', optimal_weights, 'gold'),
-    ('Minimum Variance', min_weights, 'royalblue')
-]
+alloc1 = ''
+for i in range(n):
+    alloc1 += f'{data.columns[i]}: {best_w[i]:.1%}<br>'
+alloc1 = alloc1[:-4]
 
-for name, w, color in optimized:
-    allocation = '<br>'.join(
-        f'{stock}: {weight:.1%}'
-        for stock, weight in zip(close.columns, w)
+fig.add_trace(go.Scatter(
+    x=[port_std(best_w)],
+    y=[port_return(best_w)],
+    mode='markers',
+    name='Maximum Sharpe',
+    marker=dict(
+        symbol='star',
+        size=22,
+        color='gold',
+        line=dict(color='black', width=1.5)
+    ),
+    hovertemplate=(
+        '<b>Maximum Sharpe</b><br>'
+        'Volatility: %{x:.2%}<br>'
+        'Expected Return: %{y:.2%}<br>'
+        f'Sharpe Ratio: {sharpe(best_w):.3f}<br>'
+        f'<br><b>Weights</b><br>{alloc1}'
+        '<extra></extra>'
     )
+))
 
-    fig.add_trace(go.Scatter(
-        x=[portfolio_std(w)],
-        y=[portfolio_returns(w)],
-        mode='markers',
-        name=name,
-        marker=dict(
-            symbol='star',
-            size=22,
-            color=color,
-            line=dict(color='black', width=1.5)
-        ),
-        hovertemplate=(
-            f'<b>{name}</b><br>'
-            'Volatility: %{x:.2%}<br>'
-            'Expected Return: %{y:.2%}<br>'
-            f'Sharpe Ratio: {sharpe_ratio(w):.3f}<br>'
-            f'<br><b>Weights</b><br>{allocation}'
-            '<extra></extra>'
-        )
-    ))
+alloc2 = ''
+for i in range(n):
+    alloc2 += f'{data.columns[i]}: {min_w[i]:.1%}<br>'
+alloc2 = alloc2[:-4]
 
-# Capital Allocation Line
-x = np.linspace(
-    0,
-    max(results[0].max(), max(frontier_volatility)),
-    100
-)
+fig.add_trace(go.Scatter(
+    x=[port_std(min_w)],
+    y=[port_return(min_w)],
+    mode='markers',
+    name='Minimum Variance',
+    marker=dict(
+        symbol='star',
+        size=22,
+        color='royalblue',
+        line=dict(color='black', width=1.5)
+    ),
+    hovertemplate=(
+        '<b>Minimum Variance</b><br>'
+        'Volatility: %{x:.2%}<br>'
+        'Expected Return: %{y:.2%}<br>'
+        f'Sharpe Ratio: {sharpe(min_w):.3f}<br>'
+        f'<br><b>Weights</b><br>{alloc2}'
+        '<extra></extra>'
+    )
+))
 
-y = risk_free_rate + sharpe_ratio(optimal_weights) * x
+x = np.linspace(0, max(results[0].max(), max(frontier_vol)), 100)
+y = 0.04 + sharpe(best_w) * x
 
 fig.add_trace(go.Scatter(
     x=x,
@@ -234,8 +194,7 @@ fig.add_trace(go.Scatter(
     line=dict(color='black', dash='dash', width=2)
 ))
 
-# stocks
-for stock in close.columns:
+for stock in data.columns:
     stock_return = mean_returns[stock]
     stock_vol = np.sqrt(cov_matrix.loc[stock, stock])
 
@@ -260,9 +219,8 @@ for stock in close.columns:
         )
     ))
 
-# Graph layout
 fig.update_layout(
-    title=f'Interactive Efficient Frontier | {n_portfolios:,} Portfolios',
+    title='Interactive Efficient Frontier | 10,000 Portfolios',
     xaxis_title='Annual Volatility (Risk)',
     yaxis_title='Annual Expected Return',
     xaxis_tickformat='.0%',
